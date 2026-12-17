@@ -149,10 +149,12 @@ func UPSecurityAudit() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		// Identity headers are set by the auth middleware. A client never sends
-		// them, so a value present before c.Next() is not trusted.
-		sentUserID := c.Request.Header.Get(AuthUserID)
-		sentUserName := c.Request.Header.Get(UpUsernameHeader)
+		// Identity headers are set by the auth middleware and never sent by a
+		// real client. Drop client-sent values here, so whatever is in them
+		// after c.Next() was set by an auth middleware that accepted the request.
+		spoofed := c.Request.Header.Get(AuthUserID) != "" || c.Request.Header.Get(UpUsernameHeader) != ""
+		c.Request.Header.Del(AuthUserID)
+		c.Request.Header.Del(UpUsernameHeader)
 
 		route, audited := upAuditRoutes[c.Request.Method+" "+path]
 		var reqBody []byte
@@ -166,13 +168,11 @@ func UPSecurityAudit() gin.HandlerFunc {
 
 		status := w.Status()
 		e := upAuditEvent{StatusCode: status, Outcome: upAuditOutcomeOf(status)}
-		if sentUserID == "" {
-			e.UserID, _ = strconv.ParseInt(c.Request.Header.Get(AuthUserID), 10, 64)
-		}
-		if sentUserName == "" {
-			e.UserName = c.Request.Header.Get(UpUsernameHeader)
-		}
-		if sentUserID != "" || sentUserName != "" {
+		e.UserID, _ = strconv.ParseInt(c.Request.Header.Get(AuthUserID), 10, 64)
+		e.UserName = c.Request.Header.Get(UpUsernameHeader)
+		if spoofed {
+			// The client tried to pass an identity; the event still carries
+			// only the verified one.
 			upAuditLabel(&e, "identity_untrusted", "true")
 		}
 		if status >= http.StatusBadRequest {
@@ -205,15 +205,15 @@ func UPSecurityAudit() gin.HandlerFunc {
 			writeUPAuditEvent(c, e)
 		}
 
-		upAuditTrackUPToken(c, e, sentUserName)
+		upAuditTrackUPToken(c, e)
 	}
 }
 
 // upAuditTrackUPToken logs the first request with a valid Unplugged access
 // token on this instance. Invalid tokens are logged as 401s above.
-func upAuditTrackUPToken(c *gin.Context, e upAuditEvent, sentUserName string) {
+func upAuditTrackUPToken(c *gin.Context, e upAuditEvent) {
 	authHeader := c.Request.Header.Get("Authorization")
-	if sentUserName != "" || e.UserName == "" || authHeader == "" || e.StatusCode == http.StatusUnauthorized {
+	if e.UserName == "" || authHeader == "" || e.StatusCode == http.StatusUnauthorized {
 		return
 	}
 	if upAuditUPTokenSeen.Add(upAuditHash(authHeader), true, cache.DefaultExpiration) != nil {

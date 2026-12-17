@@ -260,6 +260,40 @@ func TestUPAuditSpoofedIdentityIgnored(t *testing.T) {
 	}
 }
 
+// A signed-in client that also sends the identity headers must not hide or
+// replace the verified identity in the event.
+func TestUPAuditSpoofedIdentityOnAuthenticatedRoute(t *testing.T) {
+	buf := captureUPAudit(t)
+	r := newAuditRouter()
+
+	// Ente token route: the verified user ID is logged, the sent username is not.
+	doRequest(r, http.MethodPost, "/files/trash", `{"items":[{"fileID":5,"collectionID":2}]}`,
+		map[string]string{"X-Auth-Token": "valid", AuthUserID: "1", UpUsernameHeader: "admin"})
+	// Rejected token: the sent user ID is not logged.
+	doRequest(r, http.MethodPost, "/files/trash", `{"items":[{"fileID":5,"collectionID":2}]}`,
+		map[string]string{"X-Auth-Token": "bad", AuthUserID: "1"})
+	// UP token route: the verified identity is logged and the token is still tracked.
+	doRequest(r, http.MethodPost, "/users/up/ott", "",
+		map[string]string{"Authorization": "Bearer abc", AuthUserID: "1", UpUsernameHeader: "admin"})
+
+	evs := upAuditEvents(t, buf)
+	if len(evs) != 3 {
+		t.Fatalf("want 3 events, got %d: %s", len(evs), buf.String())
+	}
+	expectFields(t, evs[0], map[string]interface{}{
+		"event.action": "file-trashed", "user.id": "7", "labels.identity_untrusted": "true"})
+	if field(evs[0], "user.name") != nil {
+		t.Errorf("client-sent username was trusted: %v", field(evs[0], "user.name"))
+	}
+	expectFields(t, evs[1], map[string]interface{}{
+		"event.outcome": "failure", "labels.identity_untrusted": "true"})
+	if field(evs[1], "user.id") != nil {
+		t.Errorf("client-sent user id was trusted on a rejected request: %v", field(evs[1], "user.id"))
+	}
+	expectFields(t, evs[2], map[string]interface{}{
+		"event.action": "credential-validated", "user.name": "alice", "user.id": "11"})
+}
+
 func TestUPAuditUPTokenFirstSeen(t *testing.T) {
 	buf := captureUPAudit(t)
 	r := newAuditRouter()
