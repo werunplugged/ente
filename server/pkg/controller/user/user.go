@@ -185,6 +185,9 @@ func (c *UserController) SetAttributes(userID int64, request ente.SetUserAttribu
 			CryptoPwhashOpsLimitInteractive, CryptoPwhashMemLimitInteractive)
 		return stacktrace.Propagate(ente.ErrBadRequest, "mem or ops limit should be > 0")
 	}
+	if err := crypto.ValidateSealedBoxPublicKey(request.KeyAttributes.PublicKey); err != nil {
+		return stacktrace.Propagate(ente.NewBadRequestWithMessage("invalid public key"), "")
+	}
 	err = c.UserRepo.SetKeyAttributes(userID, request.KeyAttributes)
 	if err != nil {
 		return stacktrace.Propagate(err, "")
